@@ -9,6 +9,7 @@ const { sf, drain, getDelay } = require('../lib/http');
 const { pickSafeProbeTool } = require('../utils/assert');
 const { getX402Client, makeX402PaymentPayload } = require('../lib/x402-client');
 const era = require('../lib/mcp-era');
+const { readFullList, manifestTotal, floorJudge, judgeDefaultList } = require('../lib/full-list');
 const { attachPaymentToMeta, extractPaymentResponseFromMeta } = require('@x402/mcp');
 
 const PHASE = 'P4';
@@ -36,10 +37,24 @@ const defHash = (b) => sha256hex(stable({ id: b.id, description: b.description, 
 const flipChar = (str) => (str.charAt(0) === 'x' ? 'y' : 'x') + str.slice(1);
 
 // 4.F1..4.F7 — tool-definition fingerprint (T-0501). All yellow (rec), never redRec.
-async function fingerprintChecks(scorer, config, url, sid, apiKey, tools, context) {
+// T-0977: 4.F1, the mcpHash of 4.F4 and both lists of 4.F6 read the FULL list (config.mcpFullListUrl),
+// in its own session; tools/call is never sent on it. `full` = { tools, reread }.
+async function loadFullList(config, url, sid, apiKey, defaultTools) {
+  const fullUrl = config.mcpFullListUrl || url;
+  if (fullUrl === url) {
+    return { tools: defaultTools, url, reread: async () => (await mcpRequest(url, 'tools/list', {}, sid, apiKey)).body?.result?.tools || [] };
+  }
+  const first = await readFullList(fullUrl, apiKey);
+  return { tools: first.tools, url: fullUrl, reread: async () => (await readFullList(fullUrl, apiKey)).tools };
+}
+
+async function fingerprintChecks(scorer, config, full, context) {
+  const tools = full.tools;
   const hashPairs = (list) => list.map((t) => [t.name, t._meta?.[META_HASH_KEY]]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
   // 4.F1
+  const total = await manifestTotal(config);
+  const floor = floorJudge(tools.length, total, full.url);
   const mcpHash = new Map();
   let missing = 0;
   const missingBySeg = new Map();
@@ -57,7 +72,8 @@ async function fingerprintChecks(scorer, config, url, sid, apiKey, tools, contex
   // Ruling 0501 ruling-1: name the gap by first name segment (expected today: shop.* 25).
   const grouped = [...missingBySeg.entries()].sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s}.* ${n}`).join(', ');
   scorer.rec(PHASE, '4.F1 tools/list carries definition_sha256', '0 missing', missing,
-    missing === 0 && tools.length > 0, `${missing} of ${tools.length} tools missing${grouped ? ': ' + grouped : ''}`);
+    missing === 0 && tools.length > 0 && floor.ok,
+    `${missing} of ${tools.length} tools missing${grouped ? ': ' + grouped : ''}${floor.applies ? '; ' + floor.detail : ''}`);
 
   // 4.F2
   let manifest = null;
@@ -139,8 +155,7 @@ async function fingerprintChecks(scorer, config, url, sid, apiKey, tools, contex
 
   // 4.F6
   try {
-    const again = await mcpRequest(url, 'tools/list', {}, sid, apiKey);
-    const second = again.body?.result?.tools || [];
+    const second = await full.reread();
     const same = second.length > 0 && stable(hashPairs(second)) === stable(hashPairs(tools));
     scorer.rec(PHASE, '4.F6 stable across calls', 'identical (name, hash) set', same ? 'identical' : 'differs', same,
       `first=${tools.length} second=${second.length}`);
@@ -317,11 +332,13 @@ module.exports = async function phase4(scorer, config, context) {
 
   // 3. tools/list
   let listedTools = [];
+  let defaultNextCursor;
   if (sid) {
     try {
       const list = await mcpRequest(url, 'tools/list', {}, sid, apiKey);
       const tools = list.body?.result?.tools || [];
       listedTools = tools;
+      defaultNextCursor = list.body?.result?.nextCursor;
       context.mcpToolNames = tools.map((t) => t.name);
       scorer.rec(PHASE, 'mcp-tools-list', '>0 tools', tools.length, tools.length > 0,
         `${tools.length} tools via MCP`);
@@ -332,7 +349,17 @@ module.exports = async function phase4(scorer, config, context) {
 
   // 3.F tool-definition fingerprint (T-0501)
   if (sid) {
-    await fingerprintChecks(scorer, config, url, sid, apiKey, listedTools, context);
+    try {
+      const full = await loadFullList(config, url, sid, apiKey, listedTools);
+      await fingerprintChecks(scorer, config, full, context);
+      if (config.mcpFullListUrl && config.mcpFullListUrl !== url) {
+        const j = judgeDefaultList(listedTools.map((t) => t.name), full.tools.map((t) => t.name), defaultNextCursor);
+        scorer.rec(PHASE, '4.L1 default list is the discovery set', 'strict subset, no nextCursor, exactly the 4 discovery tools',
+          j.ok ? 'ok' : 'differs', j.ok, j.detail);
+      }
+    } catch (e) {
+      scorer.recCatch(PHASE, '4.F1 tools/list carries definition_sha256', 'full list readable', e);
+    }
   }
 
   // 3.E era probe (T-0529)
@@ -497,3 +524,6 @@ module.exports = async function phase4(scorer, config, context) {
 
   console.log(`  MCP session: ${sid ? sid.slice(0, 24) + '...' : 'none'}`);
 };
+
+module.exports.loadFullList = loadFullList;
+module.exports.fingerprintChecks = fingerprintChecks;

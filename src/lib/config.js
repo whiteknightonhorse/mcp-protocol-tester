@@ -1,6 +1,21 @@
 // Auto-load .env file if present
 try { require('dotenv').config(); } catch {}
 
+// T-0977: the URL whose tools/list is the FULL catalogue. Since T-0839 the plain apibase.pro /mcp
+// lists only the discovery tools; /mcp?tools=all lists everything. Env override wins; other servers
+// keep their configured URL; a URL that already carries a `tools` parameter is left alone.
+function deriveFullListUrl(mcpServerUrl, override) {
+  if (override) return override;
+  try {
+    const u = new URL(mcpServerUrl);
+    if (u.hostname === 'apibase.pro' && !u.searchParams.has('tools')) {
+      u.searchParams.set('tools', 'all');
+      return u.toString();
+    }
+  } catch { /* not a URL: use as given */ }
+  return mcpServerUrl;
+}
+
 // Loads and validates environment variables
 const config = {
   apiBaseUrl: process.env.API_BASE_URL || 'https://apibase.pro',
@@ -33,6 +48,9 @@ const config = {
     : process.env.ANNOTATION_EXTRA_MCP_URLS.split(',').map((s) => s.trim()).filter(Boolean),
   deviceTestVendor: process.env.DEVICE_TEST_VENDOR || 'tuya',
 };
+
+config.mcpFullListUrl = deriveFullListUrl(config.mcpServerUrl, process.env.MCP_FULL_LIST_URL);
+config.deriveFullListUrl = deriveFullListUrl;
 
 config.phaseEnabled = (n) => !config.phases || config.phases.has(n);
 

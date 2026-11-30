@@ -7,6 +7,7 @@
  * explicit destructiveHint false.
  */
 const { mcpRequest } = require('../lib/mcp-client');
+const { manifestTotal, floorJudge } = require('../lib/full-list');
 const { judge } = require('../lib/annotation-rules');
 const { SLUG } = require('./27-storefront-surface');
 
@@ -22,7 +23,8 @@ function labelOf(u) {
 }
 
 function lists(config) {
-  const out = [config.mcpServerUrl];
+  // T-0977: the first list is the FULL one (config.mcpFullListUrl); the plain URL lists only the discovery tools on apibase.pro.
+  const out = [config.mcpFullListUrl || config.mcpServerUrl];
   // null = env unset: default to the storefront list P27 uses, only on the apibase.pro host.
   let extra = config.annotationExtraUrls;
   if (!Array.isArray(extra)) extra = hostOf(config.mcpServerUrl) === 'apibase.pro' ? [`${config.apiBaseUrl}/mcp/m/${SLUG}`] : [];
@@ -55,7 +57,8 @@ module.exports = async function phase36(scorer, config, context) {
   console.log('\n--- Phase 36: Annotation Honesty ---');
   const apiKey = (context && context.freshAuth) || config.apiKey;
 
-  for (const url of lists(config)) {
+  const urls = lists(config);
+  for (const url of urls) {
     const label = labelOf(url);
     let tools;
     try {
@@ -64,7 +67,10 @@ module.exports = async function phase36(scorer, config, context) {
       scorer.recCatch(PHASE, `36.1 tools/list ${label}`, '>0 tools', e);
       continue;
     }
-    scorer.rec(PHASE, `36.1 tools/list ${label}`, '>0 tools', tools.length, tools.length > 0, `${tools.length} tools`);
+    // Floor against a hollow green: the first (full) list on apibase.pro must hold >= 90% of the manifest total.
+    const floor = url === urls[0] ? floorJudge(tools.length, await manifestTotal(config), url) : { applies: false, ok: true, detail: '' };
+    scorer.rec(PHASE, `36.1 tools/list ${label}`, '>0 tools', tools.length, tools.length > 0 && floor.ok,
+      `${tools.length} tools${floor.applies ? '; ' + floor.detail : ''}`);
 
     const red = [];
     const yellow = [];

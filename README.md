@@ -155,7 +155,8 @@ more once the sacrificial-key phases are provisioned). The P6 receipt-retrieve c
 | Variable          | Required | Default                             | Description                          |
 |-------------------|----------|-------------------------------------|--------------------------------------|
 | `API_BASE_URL`    | Yes      | `https://apibase.pro`               | Target server base URL               |
-| `MCP_SERVER_URL`  | No       | `{API_BASE_URL}/mcp`                | MCP endpoint URL                     |
+| `MCP_SERVER_URL`  | No       | `{API_BASE_URL}/mcp`                | MCP endpoint URL; the default `tools/list` of this URL is checked by P4 (4.L1) and the session checks |
+| `MCP_FULL_LIST_URL` | No     | on apibase.pro `{MCP_SERVER_URL}?tools=all`, elsewhere `MCP_SERVER_URL` | MCP URL whose `tools/list` is the full catalogue; P4 fingerprint checks (4.F1, 4.F4, 4.F6), P16 16.22 and P36 read it in their own session (no `tools/call`) |
 | `API_KEY`         | No       | (none)                              | Leave empty for unauthenticated probing; set only for authenticated checks |
 | `PRIVATE_KEY`     | No*      | (none)                              | Wallet private key for payments      |
 | `CONCURRENCY`     | No       | `5`                                 | Parallel requests in load test       |
@@ -190,7 +191,7 @@ more once the sacrificial-key phases are provisioned). The P6 receipt-retrieve c
 | P1    | `GET /health/ready`                                                           |
 | P2    | HTTP 402 with `WWW-Authenticate: Payment` header                              |
 | P3    | HTTP 402 with x402 JSON body (`x402Version: 2`, `accepts` array)              |
-| P4    | MCP Streamable HTTP (`POST /mcp`) with initialize, tools/list, tools/call     |
+| P4    | MCP Streamable HTTP (`POST /mcp`) with initialize, tools/list (default list; fingerprint checks read the full list), tools/call |
 | P5    | MPP payment verification via `mppx` (server-side `mppx` >= 0.13.5 recommended; clients >= 0.6.16 supported, 0.8.19 tested as the legacy lane) |
 | P6    | x402 payment verification via `@x402/core`                                    |
 | P7-P10| Standard REST API (any MCP server)                                            |
@@ -198,7 +199,7 @@ more once the sacrificial-key phases are provisioned). The P6 receipt-retrieve c
 | P12   | `POST /api/v1/tools/{id}/call`                                                |
 | P13   | REST + MCP endpoints                                                          |
 | P14   | `apibase.discover` tool and `GET /api/v1/discover`; MCP `prompts/get` `discover_tools` as the compatibility check; `categories_count` in `/.well-known/mcp.json` |
-| P16   | Platform tools: `account.usage`, `platform.tool_quality`, `platform.call_batch` |
+| P16   | Platform tools: `account.usage`, `platform.tool_quality`, `platform.call_batch` (16.22 reads the full MCP list) |
 | P17   | `.well-known/*` discovery, MCP session, tool descriptions, error messages      |
 
 ## Reports

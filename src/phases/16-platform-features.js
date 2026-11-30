@@ -5,6 +5,7 @@
  */
 const { sf, drain } = require('../lib/http');
 const { mcpRequest } = require('../lib/mcp-client');
+const { readFullList } = require('../lib/full-list');
 
 const PHASE = 'P16';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -509,15 +510,11 @@ module.exports = async function phase16(scorer, config, context) {
   // 16.22 New tools discoverable via MCP
   let mcpSid = null;
   try {
-    const mcpInit = await mcpRequest(mcpUrl, 'initialize', {
-      protocolVersion: '2025-03-26', capabilities: {},
-      clientInfo: { name: 'platform-test', version: '1.0.0' },
-    }, null, config.apiKey);
-    mcpSid = mcpInit.sessionId;
+    // T-0977: the FULL list (own session, config.mcpFullListUrl); the plain /mcp lists only the discovery tools.
+    const fullList = await readFullList(config.mcpFullListUrl || mcpUrl, config.apiKey, 'platform-test');
+    mcpSid = fullList.sid;
     if (mcpSid) {
-      await mcpRequest(mcpUrl, 'notifications/initialized', {}, mcpSid, config.apiKey);
-      const listRes = await mcpRequest(mcpUrl, 'tools/list', {}, mcpSid, config.apiKey);
-      const mcpToolNames = (listRes.body?.result?.tools || []).map(t => t.name);
+      const mcpToolNames = fullList.tools.map(t => t.name);
       const expectedMcpNames = Object.values(PLATFORM_TOOLS);
       let mcpHits = 0;
       for (const name of expectedMcpNames) {
