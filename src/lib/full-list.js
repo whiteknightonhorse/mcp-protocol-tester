@@ -5,7 +5,7 @@ const { sf, drain } = require('./http');
 
 const MAX_PAGES = 200;
 // 4.L1: the default list of apibase.pro is exactly these (MCP names).
-const DISCOVERY_SET = ['apibase.discovery.search', 'apibase.discovery.categories', 'apibase.discovery.describe', 'apibase.call'];
+const DISCOVERY_SET = ['apibase.discovery.search', 'apibase.discovery.categories', 'apibase.discovery.describe', 'apibase.tools.call'];
 const FLOOR_RATIO = 0.9;
 
 function isApibase(url) {

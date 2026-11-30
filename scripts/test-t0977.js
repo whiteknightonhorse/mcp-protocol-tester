@@ -20,7 +20,7 @@ const full = [...DISCOVERY_SET, 'a.b', 'c.d'];
 assert.strictEqual(judgeDefaultList([...DISCOVERY_SET], full, undefined).ok, true);
 let j = judgeDefaultList(['apibase.discovery.search'], full, undefined);
 assert.strictEqual(j.ok, false);
-assert.ok(j.detail.includes('apibase.discovery.categories') && j.detail.includes('apibase.call'), j.detail);
+assert.ok(j.detail.includes('apibase.discovery.categories') && j.detail.includes('apibase.tools.call') && !j.detail.includes('apibase.call'), j.detail);
 j = judgeDefaultList([...DISCOVERY_SET, 'a.b'], full, undefined);
 assert.strictEqual(j.ok, false);
 assert.ok(j.detail.includes('extra: a.b'), j.detail);
