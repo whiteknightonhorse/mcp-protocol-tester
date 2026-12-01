@@ -8,7 +8,7 @@ Phases whose Cost column is not $0 (they spend only with `SKIP_PAYMENTS=false`):
 
 | Id | File | Label | Weight | Cost | Assertions | What it tests |
 |----|------|-------|--------|------|------------|---------------|
-| P0 | `src/phases/00-discovery.js` | Discovery | 5 | $0 | n/a | Whole-catalog fetch by cursor (`catalog-complete`: loaded == total), schema validation, `.well-known/*`, dual-rail detection, internal tool leak check on tool-id token boundaries, well-known CORS |
+| P0 | `src/phases/00-discovery.js` | Discovery | 5 | $0 | n/a | Whole-catalog fetch by cursor with `view=full` (`catalog-complete`: loaded == total; `catalog-full-view` floor: rows carry description, price and schema; `catalog-default-compact` checks the plain compact `/tools` page), schema validation, `.well-known/*`, dual-rail detection, internal tool leak check on tool-id token boundaries, well-known CORS |
 | P1 | `src/phases/01-infrastructure.js` | Infrastructure | 5 | $0 | n/a | Health, Tempo/Base RPC, USDC + gas balances, facilitator, health info leakage check |
 | P2 | `src/phases/02-mpp-challenges.js` | MPP Challenges | 5 | $0 | n/a | `WWW-Authenticate: Payment` on all tools + field validation (recipient, amount, chainId) + currency pin (exactly one currency, USDC.e on mainnet / pathUSD on testnet, never OUSD; RED) + challenge id and `expires` |
 | P3 | `src/phases/03-x402-challenges.js` | x402 Challenges | 5 | $0 | n/a | x402 402 body on all tools + field validation (payTo, network, asset, scheme, multi-accept), challenge nonce uniqueness, `Cache-Control: no-store` on the 402 of each rail, `maxTimeoutSeconds` == 120; the same three per-audio-minute checks as P2 on the x402 rail (maxAmountRequired 50000 for 600 s) and the MPP/x402 amounts must agree |

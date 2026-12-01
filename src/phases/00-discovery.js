@@ -5,6 +5,7 @@
  */
 const { sf, drain } = require('../lib/http');
 const { pickSafeProbeTool } = require('../utils/assert');
+const { manifestTotal, FLOOR_RATIO } = require('../lib/full-list');
 
 const PHASE = 'P0';
 
@@ -24,6 +25,50 @@ function isInternalToolId(id) {
   return typeof id === 'string' && INTERNAL_ID_RE.test(id.toLowerCase());
 }
 
+const COMPACT_KEYS = ['category', 'id', 'name', 'price_usd', 'summary'];
+const SHARE = 0.9;
+const isStr = (v) => typeof v === 'string' && v.length > 0;
+
+// T-0990 catalog-full-view: the rows loaded with view=full must really be full (floor against a hollow green).
+function judgeFullView(rows, manifest) {
+  const n = rows.length;
+  const desc = rows.filter((t) => isStr(t.description)).length;
+  const price = rows.filter((t) => typeof t.pricing?.price_usd === 'number').length;
+  const schema = rows.filter((t) => t.input_schema && t.input_schema.type === 'object').length;
+  const need = SHARE * n;
+  const countOk = manifest === null || n >= FLOOR_RATIO * manifest;
+  const ok = n > 0 && desc >= need && price >= need && schema >= need && countOk;
+  const detail = `rows=${n} description=${desc} pricing.price_usd=${price} input_schema=${schema} manifest_total=${manifest === null ? 'n/a' : manifest}`
+    + (schema < need ? `; no schema, first ids: ${rows.filter((t) => !(t.input_schema && t.input_schema.type === 'object')).slice(0, 10).map((t) => t.id).join(', ')}` : '');
+  return { ok, detail };
+}
+
+// T-0990 catalog-default-compact: plain GET /tools (no view) is the compact page, consistent with the full rows.
+function judgeCompactDefault(status, body, fullTotal, fullRows) {
+  if (status !== 200) return { ok: false, detail: `status ${status}` };
+  const rows = body && Array.isArray(body.data) ? body.data : null;
+  if (!rows) return { ok: false, detail: 'no data array' };
+  if (rows.length < 1 || rows.length > 100) return { ok: false, detail: `${rows.length} rows (expected 1..100)` };
+  const byId = new Map(fullRows.map((t) => [t.id, t]));
+  let nonEmpty = 0;
+  for (const r of rows) {
+    const keys = Object.keys(r).sort();
+    if (keys.join(',') !== COMPACT_KEYS.join(',')) return { ok: false, detail: `row ${r.id}: keys [${keys.join(',')}] != [${COMPACT_KEYS.join(',')}]` };
+    if (typeof r.summary !== 'string' || r.summary.length > 160) return { ok: false, detail: `row ${r.id}: field summary not a string of <=160 chars` };
+    if (r.summary.length > 0) nonEmpty++;
+    const f = byId.get(r.id);
+    if (!f) return { ok: false, detail: `row ${r.id}: field id not in the full catalogue` };
+    if (r.price_usd !== f.pricing?.price_usd) return { ok: false, detail: `row ${r.id}: field price_usd ${r.price_usd} != full ${f.pricing?.price_usd}` };
+  }
+  if (nonEmpty < SHARE * rows.length) return { ok: false, detail: `summary non-empty in ${nonEmpty}/${rows.length} rows` };
+  if (body.total !== fullTotal) return { ok: false, detail: `field total ${body.total} != full total ${fullTotal}` };
+  if (body.pagination?.has_more === true) {
+    if (body.truncated !== true) return { ok: false, detail: 'has_more true but truncated is not true' };
+    if (!isStr(body.pagination.cursor)) return { ok: false, detail: 'has_more true but pagination.cursor is empty' };
+  }
+  return { ok: true, detail: `${rows.length} compact rows, total=${body.total}, truncated=${body.truncated}` };
+}
+
 module.exports = async function phase0(scorer, config, context) {
   console.log('\n--- Phase 0: Discovery ---');
 
@@ -33,7 +78,8 @@ module.exports = async function phase0(scorer, config, context) {
   let cursor = null;
   let fetchOk = true;
   for (let page = 0; page < 50; page++) {
-    const q = `limit=2000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const view = config.catalogView && config.catalogView !== 'none' ? `&view=${config.catalogView}` : '';
+    const q = `limit=2000${view}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
     const r0 = await sf(`${config.apiUrl}/tools?${q}`);
     if (r0.status !== 200) {
       scorer.redRec(PHASE, 'catalog-fetch', 200, r0.status, false, `catalog fetch failed on page ${page + 1}`);
@@ -66,11 +112,21 @@ module.exports = async function phase0(scorer, config, context) {
   for (const tool of tools.slice(0, 50)) {
     const id = tool.id || tool.name;
     const hasDesc = typeof (tool.description || '') === 'string' && (tool.description || '').length > 0;
-    const hasSchema = tool.input_schema && tool.input_schema.type === 'object';
-    if (id && hasDesc) validSchemas++;
+    const hasSchema = !!(tool.input_schema && tool.input_schema.type === 'object');
+    if (id && hasDesc && hasSchema) validSchemas++;
   }
   scorer.rec(PHASE, 'catalog-schema', '>=45/50', `${validSchemas}/50`,
-    validSchemas >= 40, 'spot check tool schema quality');
+    validSchemas >= 45, 'spot check tool schema quality');
+
+  if (fetchOk && config.catalogView === 'full') {
+    const fv = judgeFullView(tools, await manifestTotal(config));
+    scorer.redRec(PHASE, 'catalog-full-view', 'full rows >=90%', fv.ok ? 'ok' : 'hollow', fv.ok, fv.detail);
+    const rc = await sf(`${config.apiUrl}/tools`);
+    let cb = null;
+    try { cb = await rc.json(); } catch { await drain(rc); }
+    const cd = judgeCompactDefault(rc.status, cb, total, tools);
+    scorer.rec(PHASE, 'catalog-default-compact', 'compact page', cd.ok ? 'ok' : 'violation', cd.ok, cd.detail);
+  }
 
   if (config.maxTools > 0 && tools.length > config.maxTools) {
     context.catalog = tools.slice(0, config.maxTools);
@@ -143,3 +199,5 @@ module.exports = async function phase0(scorer, config, context) {
 };
 
 module.exports.isInternalToolId = isInternalToolId;
+module.exports.judgeFullView = judgeFullView;
+module.exports.judgeCompactDefault = judgeCompactDefault;

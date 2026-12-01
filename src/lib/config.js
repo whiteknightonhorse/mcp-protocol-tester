@@ -16,6 +16,18 @@ function deriveFullListUrl(mcpServerUrl, override) {
   return mcpServerUrl;
 }
 
+// T-0990: the `view` parameter P0 sends to GET /api/v1/tools. Since T-0839 the plain list is compact
+// (id, name, category, price_usd, summary); `view=full` carries description, input_schema, pricing.
+// Env override (full | compact | none) wins; on apibase.pro the default is `full`; elsewhere `none`
+// (no view parameter, today's behaviour).
+function deriveCatalogView(apiBaseUrl, envValue) {
+  if (envValue === 'full' || envValue === 'compact' || envValue === 'none') return envValue;
+  try {
+    if (new URL(apiBaseUrl).hostname === 'apibase.pro') return 'full';
+  } catch { /* not a URL */ }
+  return 'none';
+}
+
 // Loads and validates environment variables
 const config = {
   apiBaseUrl: process.env.API_BASE_URL || 'https://apibase.pro',
@@ -51,6 +63,8 @@ const config = {
 
 config.mcpFullListUrl = deriveFullListUrl(config.mcpServerUrl, process.env.MCP_FULL_LIST_URL);
 config.deriveFullListUrl = deriveFullListUrl;
+config.catalogView = deriveCatalogView(config.apiBaseUrl, process.env.CATALOG_VIEW);
+config.deriveCatalogView = deriveCatalogView;
 
 config.phaseEnabled = (n) => !config.phases || config.phases.has(n);
 

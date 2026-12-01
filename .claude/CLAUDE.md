@@ -34,7 +34,7 @@
 
 ## API Conventions
 - Tool call endpoint: `/api/v1/tools/{id}/call` (NOT `/run`)
-- Catalog: `GET /api/v1/tools?limit=2000`, follow `pagination.cursor` until `has_more` is false (P0 `catalog-complete`)
+- Catalog: `GET /api/v1/tools?view=full&limit=2000` (the request without `view` returns compact rows: id, name, category, price_usd, summary), follow `pagination.cursor` until `has_more` is false (P0 `catalog-complete`)
 - Auth: `Authorization: Bearer {api_key}` or `X-API-Key: {api_key}`
 - No agent registration endpoint (auto-registration by API key)
 

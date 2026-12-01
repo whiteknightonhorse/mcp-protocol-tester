@@ -156,6 +156,7 @@ more once the sacrificial-key phases are provisioned). The P6 receipt-retrieve c
 |-------------------|----------|-------------------------------------|--------------------------------------|
 | `API_BASE_URL`    | Yes      | `https://apibase.pro`               | Target server base URL               |
 | `MCP_SERVER_URL`  | No       | `{API_BASE_URL}/mcp`                | MCP endpoint URL; the default `tools/list` of this URL is checked by P4 (4.L1) and the session checks |
+| `CATALOG_VIEW` | No | `full` on apibase.pro, no `view` parameter elsewhere | `view` sent by P0 to `GET /api/v1/tools` (`full`, `compact` or `none`); the plain request returns compact rows |
 | `MCP_FULL_LIST_URL` | No     | on apibase.pro `{MCP_SERVER_URL}?tools=all`, elsewhere `MCP_SERVER_URL` | MCP URL whose `tools/list` is the full catalogue; P4 fingerprint checks (4.F1, 4.F4, 4.F6), P16 16.22 and P36 read it in their own session (no `tools/call`) |
 | `API_KEY`         | No       | (none)                              | Leave empty for unauthenticated probing; set only for authenticated checks |
 | `PRIVATE_KEY`     | No*      | (none)                              | Wallet private key for payments      |
@@ -187,7 +188,7 @@ more once the sacrificial-key phases are provisioned). The P6 receipt-retrieve c
 
 | Phase | Server must support                                                           |
 |-------|-------------------------------------------------------------------------------|
-| P0    | `GET /api/v1/tools` + `/.well-known/mcp.json`                                |
+| P0    | `GET /api/v1/tools?view=full` (+ the compact default once) + `/.well-known/mcp.json` |
 | P1    | `GET /health/ready`                                                           |
 | P2    | HTTP 402 with `WWW-Authenticate: Payment` header                              |
 | P3    | HTTP 402 with x402 JSON body (`x402Version: 2`, `accepts` array)              |
