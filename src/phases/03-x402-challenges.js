@@ -7,6 +7,8 @@ const { sf, drain, getDelay } = require('../lib/http');
 const { getBody } = require('../utils/assert');
 const { isPerMinute, isDurationIssue422, perMinuteChecks, DETAIL_422 } = require('../lib/per-minute');
 
+const { splitFreeTools, skippedFreeLine } = require('../lib/free-tools');
+
 const PHASE = 'P3';
 const SKIP_IDS = new Set(['health', 'agents.register', 'agents.list']);
 
@@ -22,7 +24,8 @@ function validateAccept(acc) {
 module.exports = async function phase3(scorer, config, context) {
   console.log('\n--- Phase 3: x402 Challenge Scan ---');
 
-  const tools = context.catalog.filter(t => !SKIP_IDS.has(t.id || t.name));
+  const { paid: tools, free: freeTools } = splitFreeTools(context.catalog.filter(t => !SKIP_IDS.has(t.id || t.name)));
+  console.log(skippedFreeLine(freeTools));
   const stats = { correct402: 0, schema400: 0, noBody: 0, badSchema: 0, errors500: 0, unavailable503: 0 };
 
   for (const tool of tools) {

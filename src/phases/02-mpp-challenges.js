@@ -8,6 +8,8 @@ const { parseMppChallenge } = require('../lib/mpp-client');
 const { getBody } = require('../utils/assert');
 const { isPerMinute, isDurationIssue422, perMinuteChecks, formulaUsd, DETAIL_422 } = require('../lib/per-minute');
 
+const { splitFreeTools, skippedFreeLine } = require('../lib/free-tools');
+
 const PHASE = 'P2';
 const SKIP_IDS = new Set(['health', 'agents.register', 'agents.list']);
 
@@ -36,7 +38,8 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 module.exports = async function phase2(scorer, config, context) {
   console.log('\n--- Phase 2: MPP Challenge Scan ---');
 
-  const tools = context.catalog.filter(t => !SKIP_IDS.has(t.id || t.name));
+  const { paid: tools, free: freeTools } = splitFreeTools(context.catalog.filter(t => !SKIP_IDS.has(t.id || t.name)));
+  console.log(skippedFreeLine(freeTools));
   const stats = { hasMpp: 0, noMpp: 0, validChallenge: 0, schema400: 0, unavailable503: 0, errors500: 0 };
   // T-0433 aggregates: one assertion per property, offenders listed.
   const pin = { checked: 0, multi: [], wrong: [], badId: [] };
