@@ -37,5 +37,10 @@
     "mppx": "^0.13.5",
     "mppx-legacy": "npm:mppx@0.8.19",
     "viem": "^2.57.3"
+  },
+  "overrides": {
+    "viem": {
+      "ws": "8.23.1"
+    }
   }
 }
