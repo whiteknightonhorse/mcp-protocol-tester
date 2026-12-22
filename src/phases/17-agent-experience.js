@@ -7,6 +7,7 @@
 const { sf, drain } = require('../lib/http');
 const { mcpRequest } = require('../lib/mcp-client');
 const { decodePaymentRequiredHeader } = require('@x402/core/http');
+const { gradeHeader, gradeBody, parity, gradeResourceUrl } = require('../lib/challenge-carriers');
 
 const PHASE = 'P17';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -74,7 +75,8 @@ module.exports = async function phase17(scorer, config, context) {
   const noCred = await sf(`${config.apiUrl}/tools/crypto.trending/call`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   });
-  await drain(noCred);
+  let noCredBody = null;
+  try { noCredBody = await noCred.json(); } catch { await drain(noCred); }
   const paymentRequiredHeader = noCred.headers.get('payment-required');
   const wwwAuth = noCred.headers.get('www-authenticate') || '';
   let decoded402 = null;
@@ -91,6 +93,10 @@ module.exports = async function phase17(scorer, config, context) {
     hasPathForward,
     hasPathForward ? 'agent can decode the challenge and pay via x402 or MPP'
       : 'agent stuck — 402 challenge not decodable or missing MPP header');
+
+  // 17.4c the body must carry the same offer as the header a client may pay from without reading it
+  const bodyParity = parity(decoded402, noCredBody);
+  scorer.rec(PHASE, '17.4c 402 body parity with header', 'equal', bodyParity, bodyParity === 'equal');
   await sleep(200);
 
   // 17.4b invalid API key still gets an actionable 401
@@ -229,6 +235,28 @@ module.exports = async function phase17(scorer, config, context) {
   const hasResource = pay402Body?.resource?.description || pay402Body?.resource?.url;
   scorer.rec(PHASE, '17.13 402 describes resource', 'description', hasResource ? 'yes' : 'no',
     !!hasResource, hasResource ? `"${pay402Body.resource.description || pay402Body.resource.url}"` : 'agent doesnt know what its paying for');
+
+  // 17.13b resource url, graded on each carrier that is present
+  const pay402Header = pay402Res.headers.get('payment-required');
+  let pay402Decoded = null;
+  try { pay402Decoded = decodePaymentRequiredHeader(pay402Header); } catch {}
+  const requestUrl = `${config.apiUrl}/tools/crypto.trending/call`;
+  const urlGrades = [
+    ['header', gradeHeader(pay402Header), pay402Decoded],
+    ['body', gradeBody(pay402Body), pay402Body],
+  ].filter(([, grade]) => grade !== 'absent')
+    .map(([carrier, , offer]) => [carrier, gradeResourceUrl(offer?.resource?.url, requestUrl)]);
+  const urlText = urlGrades.map(([carrier, grade]) => `${carrier}=${grade}`).join(' ') || 'no carrier';
+  const urlOk = pay402Res.status === 402 && urlGrades.length > 0 && urlGrades.every(([, g]) => g === 'ok');
+  const onlyPathDiffers = pay402Res.status === 402 && urlGrades.some(([, g]) => g === 'path-differs') &&
+    urlGrades.every(([, g]) => g === 'ok' || g === 'path-differs');
+  if (onlyPathDiffers) {
+    // Yellow: a recommendation, no scored assertion.
+    scorer.addRec('SECURITY', '17.13b 402 resource url path differs from the request', urlText);
+  } else {
+    scorer.rec(PHASE, '17.13b 402 resource url is absolute https', 'ok on every present carrier',
+      pay402Res.status === 402 ? urlText : `status=${pay402Res.status} ${urlText}`, urlOk);
+  }
 
   // 17.14 429 has Retry-After header
   // To trigger 429, send many rapid requests

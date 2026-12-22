@@ -8,6 +8,8 @@ const { getBody } = require('../utils/assert');
 const { isPerMinute, isDurationIssue422, perMinuteChecks, DETAIL_422 } = require('../lib/per-minute');
 
 const { splitFreeTools, skippedFreeLine } = require('../lib/free-tools');
+const { gradeHeader, gradeBody, parity } = require('../lib/challenge-carriers');
+const { decodePaymentRequiredHeader } = require('@x402/core/http');
 
 const PHASE = 'P3';
 const SKIP_IDS = new Set(['health', 'agents.register', 'agents.list']);
@@ -21,12 +23,33 @@ function validateAccept(acc) {
     && (acc.amount !== undefined || acc.maxAmountRequired !== undefined);
 }
 
+// A carrier holds an offer only when it grades v1 or v2.
+function gradeCarriers(tally, id, header, text, body) {
+  const h = gradeHeader(header);
+  const b = gradeBody(text);
+  const hasHeader = h === 'v1' || h === 'v2';
+  const hasBody = b === 'v1' || b === 'v2';
+  if (hasHeader && hasBody) {
+    tally.both++;
+    const p = parity(decodePaymentRequiredHeader(header), body);
+    if (p === 'not-v2') tally.notV2++;
+    else if (p !== 'equal') { tally.differs++; tally.failing.push({ id, grade: p }); }
+  } else if (hasHeader) {
+    tally.headerOnly++;
+    tally.failing.push({ id, grade: `header_only (header=${h} body=${b})` });
+  } else if (hasBody) {
+    tally.bodyOnly++;
+    tally.failing.push({ id, grade: `body_only (header=${h} body=${b})` });
+  }
+}
+
 module.exports = async function phase3(scorer, config, context) {
   console.log('\n--- Phase 3: x402 Challenge Scan ---');
 
   const { paid: tools, free: freeTools } = splitFreeTools(context.catalog.filter(t => !SKIP_IDS.has(t.id || t.name)));
   console.log(skippedFreeLine(freeTools));
   const stats = { correct402: 0, schema400: 0, noBody: 0, badSchema: 0, errors500: 0, unavailable503: 0 };
+  const carriers = { both: 0, headerOnly: 0, bodyOnly: 0, differs: 0, notV2: 0, failing: [] };
 
   for (const tool of tools) {
     const id = tool.id || tool.name;
@@ -73,8 +96,12 @@ module.exports = async function phase3(scorer, config, context) {
       continue;
     }
 
+    let text = '';
+    try { text = await r.text(); } catch {}
     let body = null;
-    try { body = await r.json(); } catch { await drain(r); }
+    try { body = JSON.parse(text); } catch {}
+
+    if (status === 402) gradeCarriers(carriers, id, r.headers.get('payment-required'), text, body);
 
     if (status === 422 && isDurationIssue422(status, body)) {
       stats.schema400++;
@@ -234,6 +261,19 @@ module.exports = async function phase3(scorer, config, context) {
   } catch (e) {
     scorer.recCatch(PHASE, '3.N 402 Cache-Control / maxTimeoutSeconds', '402', e);
   }
+
+  // One scored check for the whole scan: each 402 must carry the same offer in the header and in the body.
+  for (const f of carriers.failing.slice(0, 20)) {
+    scorer.addRec('SECURITY', `${PHASE} x402-${f.id}: 402 carriers disagree`, f.grade);
+  }
+  if (carriers.failing.length > 20) {
+    scorer.addRec('SECURITY', `${PHASE} 402 carriers disagree`, `+${carriers.failing.length - 20} more`);
+  }
+  // `both > 0`: a scan that saw no offer in both carriers has proven nothing.
+  const agree = carriers.both > 0 && carriers.failing.length === 0;
+  scorer.rec(PHASE, 'carrier-parity-summary', 'header_only=0 body_only=0 differs=0', agree ? 'agree' : 'disagree', agree,
+    `both=${carriers.both} header_only=${carriers.headerOnly} body_only=${carriers.bodyOnly} ` +
+    `differs=${carriers.differs} not_v2=${carriers.notV2}`);
 
   scorer.rec(PHASE, 'x402-challenge-summary',
     `>${tools.length * 0.5} valid`, `${stats.correct402}/${tools.length}`,

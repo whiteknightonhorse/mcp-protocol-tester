@@ -32,6 +32,9 @@ jobs:
           done < <(find src scripts -name "*.js")
           echo "All files pass syntax check on Node ${{ matrix.node-version }}"
 
+      - name: 402 carrier grading fixtures
+        run: node scripts/test-challenge-carriers.js
+
       # Э1 (Fable's audit, 2026-09-02) — this used to be a dry run against
       # httpbin.org piped through `|| true`, so nothing here could ever fail
       # CI no matter what it found. Replaced with the actual verdict

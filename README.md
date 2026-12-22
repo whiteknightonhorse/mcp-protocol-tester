@@ -191,7 +191,7 @@ more once the sacrificial-key phases are provisioned). The P6 receipt-retrieve c
 | P0    | `GET /api/v1/tools?view=full` (+ the compact default once) + `/.well-known/mcp.json` |
 | P1    | `GET /health/ready`                                                           |
 | P2    | HTTP 402 with `WWW-Authenticate: Payment` header                              |
-| P3    | HTTP 402 with x402 JSON body (`x402Version: 2`, `accepts` array)              |
+| P3    | HTTP 402 with x402 JSON body and PAYMENT-REQUIRED header carrying the same offer |
 | P4    | MCP Streamable HTTP (`POST /mcp`) with initialize, tools/list (default list; fingerprint checks read the full list), tools/call |
 | P5    | MPP payment verification via `mppx` (server-side `mppx` >= 0.13.5 recommended; clients >= 0.6.16 supported, 0.8.19 tested as the legacy lane) |
 | P6    | x402 payment verification via `@x402/core`                                    |
@@ -232,7 +232,7 @@ Reports are saved to `reports/` directory (git-ignored). Each run creates:
 
 Standard HTTP 402 payment protocol. Client sends request, gets 402 with payment requirements (`accepts` array with `network`, `asset`, `payTo`, `scheme`, `amount`), signs USDC transfer on Base chain, retries with `X-Payment` + `PAYMENT-SIGNATURE` headers.
 
-**Validation:** P3 checks every tool's 402 response for correct `payTo` address, `network` (eip155:8453), `asset` (USDC contract), and reasonable `amount`. Multi-accept entries are all validated.
+**Validation:** P3 checks every tool's 402 response for correct `payTo` address, `network` (eip155:8453), `asset` (USDC contract), and reasonable `amount`. Multi-accept entries are all validated. P3 also grades each carrier of the 402 (header, body) and fails when they disagree; P17 checks that resource.url is an absolute https URL.
 
 ### MPP (USDC on Tempo)
 
