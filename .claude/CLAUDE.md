@@ -44,3 +44,4 @@
 - Weights in two files → only in `reporter.js`
 - `?page=N` pagination → `?cursor=` from `pagination.cursor`
 - Phase 0 skipped → empty catalog → misleading results (Phase 0 always runs)
+- Any 0x+64hex in src/ or scripts/ fails "No Hardcoded Secrets" (tx hashes, EIP-3009 nonces and event topics look like private keys). A public chain value is committed only together with its exact-value entry in .github/secret-allowlist.json (kind + proof), in the same commit; never exempt by file, line or regex. Run node scripts/secret-gate.js before push. (T-0914 -> run 44307486721)
