@@ -9,6 +9,7 @@ const { getX402Client, makeX402Payment, makeX402PaymentPayload, getX402HttpClien
 const { buildMutations, NAMES, WALLET_SIGNIN, CONTROL, classifyNegative } = require('../lib/p18-negative');
 const { readRail, readAuthState } = require('../lib/wallet-balance');
 const { classifyDoubleSpend } = require('../lib/double-spend');
+const { paidNoInputByPrice } = require('../utils/assert');
 
 const PHASE = 'P18';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -18,6 +19,19 @@ module.exports = async function phase18(scorer, config, context) {
 
   const AUTH = { 'Content-Type': 'application/json' };
   if (config.apiKey) AUTH['Authorization'] = `Bearer ${config.apiKey}`;
+
+  // T-1154: the first of the five cheapest candidates that answers 402 to an unpaid `{}`.
+  // `res` is that unread 402 response; `last` is the status that says why there is none.
+  const probe402 = async (candidates) => {
+    let last = 'no candidate';
+    for (const tool of candidates.slice(0, 5)) {
+      const res = await sf(`${config.apiUrl}/tools/${tool.id}/call`, { method: 'POST', headers: AUTH, body: '{}' });
+      if (res.status === 402) return { tool, res, last: 402 };
+      last = res.status;
+      await drain(res);
+    }
+    return { tool: null, res: null, last };
+  };
 
   // Register a second agent for cross-key tests
   let secondKey = null;
@@ -43,16 +57,11 @@ module.exports = async function phase18(scorer, config, context) {
       const { privateKeyToAccount, generatePrivateKey } = require('viem/accounts');
       const acct = privateKeyToAccount(config.privateKey);
       const second = privateKeyToAccount(generatePrivateKey());
-      const paid = (context.catalog || [])
-        .filter(t => parseFloat(t.pricing?.price_usd || '0') > 0)
-        .sort((a, b) => parseFloat(a.pricing.price_usd) - parseFloat(b.pricing.price_usd));
-      const toolId = (paid[0]?.id || 'crypto.trending');
-      const callUrl = `${config.apiUrl}/tools/${toolId}/call`;
-      const ch = await sf(callUrl, { method: 'POST', headers: AUTH, body: '{}' });
-      if (ch.status !== 402) {
-        await drain(ch);
-        scorer.rec(PHASE, '18.N0 challenge', '402', ch.status, false, 'no 402 challenge for the negative matrix');
+      const { tool, res: ch, last } = await probe402(paidNoInputByPrice(context.catalog));
+      if (!tool) {
+        scorer.redRec(PHASE, '18.N0 challenge', '402', last, false, 'no 402 challenge: N1-N7 NOT exercised');
       } else {
+        const callUrl = `${config.apiUrl}/tools/${tool.id}/call`;
         const body402 = await ch.json();
         const base = await makeX402PaymentPayload(body402);
         const resign = (accepted, a) => acct.signTypedData({
@@ -104,13 +113,13 @@ module.exports = async function phase18(scorer, config, context) {
             const used = await readState(auth.from, auth.nonce);
             const v = classifyNegative({ status, refused, used });
             if (v.world) scorer.blocked(PHASE, NAMES[k], v.world, v.det);
-            else scorer.redRec(PHASE, NAMES[k], '402, no output, nonce unused', v.got, v.ok, v.det);
+            else scorer.redRec(PHASE, NAMES[k], '402, no output, nonce unused', v.got, v.ok, `${v.det} (probe ${tool.id})`);
           }
         }
         if (served) console.log('    CRITICAL: a mutated authorization was served, matrix stopped (V4)');
       }
     } catch (e) {
-      scorer.rec(PHASE, '18.N1-N7 negative matrix', 'ran', 'error', false, e.message.slice(0, 80));
+      scorer.redRec(PHASE, '18.N1-N7 negative matrix', 'ran', 'error', false, `NOT exercised: ${e.message.slice(0, 60)}`);
     }
   } else {
     // Not a pass: N1-N7 did not run. Reported as BLOCKED so a no-op matrix cannot read as GREEN.
@@ -302,41 +311,40 @@ module.exports = async function phase18(scorer, config, context) {
   console.log('  --- Pay Cheap, Use Expensive ---');
 
   if (x402 && config.apiKey) {
-    // Find cheapest and most expensive tools
-    const paidTools = context.catalog
-      .filter(t => parseFloat(t.pricing?.price_usd || '0') > 0)
-      .sort((a, b) => parseFloat(a.pricing.price_usd) - parseFloat(b.pricing.price_usd));
-
-    const cheapTool = paidTools[0];
-    const expensiveTool = paidTools[paidTools.length - 1];
-
-    if (cheapTool && expensiveTool && cheapTool.id !== expensiveTool.id) {
+    const rec184 = (got, ok, det) => scorer.redRec(PHASE, '18.4 cheap→expensive', '402', got, ok, det);
+    try {
+      const candidates = paidNoInputByPrice(context.catalog);
+      const expensiveTool = candidates[candidates.length - 1];
       // Get 402 for CHEAP tool
-      const cheapProbe = await sf(`${config.apiUrl}/tools/${cheapTool.id}/call`, {
-        method: 'POST', headers: AUTH, body: '{}',
-      });
-      if (cheapProbe.status === 402) {
-        const cheap402 = await cheapProbe.json();
-        try {
-          const payH = await makeX402Payment(cheap402);
-          const xp = Object.values(payH)[0];
+      const { tool: cheapTool, res: cheapProbe, last } = await probe402(candidates);
+      if (candidates.length < 2 || cheapTool?.id === expensiveTool.id) {
+        if (cheapProbe) await drain(cheapProbe);
+        rec184(last, false, `NOT exercised: fewer than two candidates (${candidates.length})`);
+      } else if (!cheapTool) {
+        rec184(last, false, `NOT exercised: no 402 challenge for the cheap tool (${last})`);
+      } else {
+        const payH = await makeX402Payment(await cheapProbe.json());
+        const xp = Object.values(payH)[0];
 
-          // Use cheap payment on EXPENSIVE tool
-          const r = await sf(`${config.apiUrl}/tools/${expensiveTool.id}/call`, {
-            method: 'POST',
-            headers: { ...AUTH, ...payH, 'X-PAYMENT': xp },
-            body: '{}',
-          });
-          scorer.rec(PHASE, '18.4 cheap→expensive', '!200', r.status,
-            r.status !== 200,
-            r.status === 200
-              ? `CRITICAL: $${cheapTool.pricing.price_usd} payment accepted for $${expensiveTool.pricing.price_usd} tool!`
-              : `blocked (cheap=$${cheapTool.pricing.price_usd} expensive=$${expensiveTool.pricing.price_usd})`);
-          await drain(r);
-        } catch (e) {
-          scorer.rec(PHASE, '18.4 cheap→expensive', 'test', 'SDK error', true, e.message.slice(0, 60));
+        // Use cheap payment on EXPENSIVE tool
+        const r = await sf(`${config.apiUrl}/tools/${expensiveTool.id}/call`, {
+          method: 'POST',
+          headers: { ...AUTH, ...payH, 'X-PAYMENT': xp },
+          body: '{}',
+        });
+        const pair = `cheap=${cheapTool.id} $${cheapTool.pricing.price_usd} expensive=${expensiveTool.id} $${expensiveTool.pricing.price_usd}`;
+        if (r.status === 200) {
+          rec184(r.status, false,
+            `CRITICAL: $${cheapTool.pricing.price_usd} payment accepted for $${expensiveTool.pricing.price_usd} tool!`);
+        } else if (r.status === 402) {
+          rec184(r.status, true, `blocked (${pair})`);
+        } else {
+          rec184(r.status, false, `NOT exercised: status ${r.status} (${pair})`);
         }
-      } else { await drain(cheapProbe); }
+        await drain(r);
+      }
+    } catch (e) {
+      rec184('error', false, `NOT exercised: ${e.message.slice(0, 60)}`);
     }
   } else {
     scorer.rec(PHASE, '18.4 cheap→expensive', 'skip', 'no wallet', true);

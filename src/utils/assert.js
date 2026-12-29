@@ -149,3 +149,13 @@ function pickSafeProbeTool(catalog, { requirePaid = true } = {}) {
 }
 
 module.exports.pickSafeProbeTool = pickSafeProbeTool;
+
+// T-1154: probe candidates of P18 - paid tools without required input, cheapest first, then by id.
+function paidNoInputByPrice(catalog) {
+  const price = (t) => parseFloat(t.pricing?.price_usd ?? t.price_usd ?? "0");
+  return (Array.isArray(catalog) ? catalog : [])
+    .filter((t) => price(t) > 0 && !((t.input_schema?.required?.length) > 0))
+    .sort((a, b) => price(a) - price(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+module.exports.paidNoInputByPrice = paidNoInputByPrice;
