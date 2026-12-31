@@ -73,6 +73,9 @@ const PROBED_PREFIXES = [
   // prefix, so a future /policy/* location goes red until it has its own probe.
   // Real probe in 26.5 below.
   '/policy/test-wallets.json',
+  // T-1354 (T-1234 shipped this exact location; rule T-08: the shipper owns the
+  // probe): exact entry, no general '/policy/' prefix. Two records in 26.5.
+  '/policy/paid-traffic.json',
   // T-0773 (A-GD-02 shipped the /dispute page and /dispute/dispute.js; rule
   // T-08: the shipper owns the probe): '/dispute' covers /dispute/ and
   // /dispute/dispute.js; real liveness probes in 26.3 below.
@@ -136,6 +139,78 @@ function parseNginxLocations(conf) {
   return [...routes];
 }
 
+const PAID_TRAFFIC_SCHEMA = 'apibase-paid-traffic/1';
+const WALLET_LIST_URL = 'https://apibase.pro/policy/test-wallets.json';
+const FIGURE_KEY_RE = /"(paid_calls|usd|distinct_payers|payers_on_more_than_one_day)"\s*:/;
+const USD_RE = /^\d+\.\d{4}$/;
+const DAY_MS = 86400000;
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const hasExactKeys = (o, keys) => isObject(o) && Object.keys(o).sort().join() === [...keys].sort().join();
+const utcDate = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// First failing shape rule of /policy/paid-traffic.json, or null. No figure,
+// and no wording of scope or note, is compared with a typed value.
+function paidTrafficDefect(res, nowMs) {
+  let j = null;
+  try { j = JSON.parse(res.body); } catch { /* not JSON */ }
+  const isJson = String(res.ct).includes('application/json');
+  const cc = String(res.cc);
+  if (res.status === 503) {
+    const contract = isJson && cc.includes('no-store') && isObject(j) && j.schema === PAID_TRAFFIC_SCHEMA &&
+      j.status === 'unavailable' && j.error === 'figures_unavailable';
+    return contract ? '503 figures_unavailable' : '503 bad-contract';
+  }
+  if (res.status !== 200) return `${res.status}`;
+  if (!isJson) return 'bad-content-type';
+  if (!cc.includes('max-age=') || cc.includes('no-store')) return 'bad-cache';
+  if (!isObject(j)) return 'not-json';
+  if (j.schema !== PAID_TRAFFIC_SCHEMA) return 'bad-schema';
+  if (!hasExactKeys(j, ['schema', 'measured_at', 'wallet_list', 'scope', 'note', 'windows'])) return 'extra-or-missing-key';
+  if (j.wallet_list !== WALLET_LIST_URL) return 'bad-wallet-list';
+  if (![j.scope, j.note].every((t) => typeof t === 'string' && t.length > 0)) return 'bad-scope-or-note';
+  const at = typeof j.measured_at === 'string' ? Date.parse(j.measured_at) : NaN;
+  if (!(at <= nowMs + 5 * 60000 && at >= nowMs - 27 * 3600000)) return 'stale-or-future';
+  const w = j.windows;
+  if (!Array.isArray(w) || w.length !== 2 || !w.every(isObject)) return 'bad-windows';
+  const w7 = w.find((x) => x.days === 7);
+  const w30 = w.find((x) => x.days === 30);
+  if (!w7 || !w30) return 'bad-windows';
+  if (!w.every((x) => hasExactKeys(x, ['days', 'from', 'to', 'listed', 'other', 'line']) &&
+    hasExactKeys(x.listed, ['paid_calls', 'usd']) &&
+    hasExactKeys(x.other, ['paid_calls', 'usd', 'distinct_payers', 'payers_on_more_than_one_day']))) return 'bad-window-keys';
+  const day = Date.parse(utcDate(at));
+  if (!w.every((x) => x.to === utcDate(day - DAY_MS) && x.from === utcDate(day - x.days * DAY_MS))) return 'bad-dates';
+  const isCount = (n) => Number.isInteger(n) && n >= 0;
+  const isUsd = (u) => typeof u === 'string' && USD_RE.test(u);
+  if (!w.every((x) => [x.listed.paid_calls, x.other.paid_calls, x.other.distinct_payers, x.other.payers_on_more_than_one_day].every(isCount) &&
+    isUsd(x.listed.usd) && isUsd(x.other.usd))) return 'bad-number-type';
+  if (!w.every(({ other: o }) => o.payers_on_more_than_one_day <= o.distinct_payers && o.distinct_payers <= o.paid_calls &&
+    (o.paid_calls === 0) === (o.distinct_payers === 0))) return 'inconsistent';
+  if (!(w30.listed.paid_calls >= w7.listed.paid_calls && w30.other.paid_calls >= w7.other.paid_calls &&
+    w30.other.distinct_payers >= w7.other.distinct_payers)) return 'window-order';
+  if (!w.every((x) => typeof x.line === 'string' && x.line.replace(/(\d),(?=\d)/g, '$1') ===
+    `${x.from} to ${x.to} (UTC days): ${x.listed.paid_calls} paid calls by wallets on our list, ` +
+    `${x.other.paid_calls} paid calls by other wallets, ${x.other.distinct_payers} distinct other payers, ` +
+    `${x.other.payers_on_more_than_one_day} of them paid on more than one day.`)) return 'line-mismatch';
+  return null;
+}
+
+// T-1354: pure judge of one response (no network, no clock). `leak` is the RED
+// promise of T-1234 (no payer address, no figure without 200); `shape` is the
+// plain one. Neither got-string carries any part of the body.
+function judgePaidTraffic(res, nowMs) {
+  let leakGot = null;
+  if (/0x[0-9a-fA-F]{40}/.test(res.body)) leakGot = 'payer-address';
+  else if (res.status !== 200 && FIGURE_KEY_RE.test(res.body)) leakGot = 'figure-without-200';
+  const defect = paidTrafficDefect(res, nowMs);
+  return {
+    leak: { ok: leakGot === null, got: leakGot || `${res.status} no-address no-figure-leak` },
+    shape: { ok: defect === null, got: defect || '200 application/json windows=7,30 ok' },
+  };
+}
+
+module.exports.judgePaidTraffic = judgePaidTraffic;
 module.exports.PROBED_PREFIXES = PROBED_PREFIXES;
 module.exports.parseNginxLocations = parseNginxLocations;
 module.exports.isProbed = isProbed;
@@ -356,6 +431,31 @@ const phase26 = async function phase26(scorer, config, context) {
       got, got.endsWith(' ok'));
   } catch (e) {
     scorer.recCatch(PHASE, '26.5 /policy/test-wallets.json', '200 application/json + schema apibase-test-wallets/1 + valid wallets', e);
+  }
+
+  // T-1354: /policy/paid-traffic.json (T-1234), judged by judgePaidTraffic.
+  const paidName = '26.5 /policy/paid-traffic.json';
+  const paidExp = '200 application/json + schema apibase-paid-traffic/1 + consistent windows';
+  try {
+    const r = await sf(`${config.apiBaseUrl}/policy/paid-traffic.json`);
+    if (r._timeout) {
+      // sf() does not throw on a dead server: record it as a thrown request,
+      // so that no response is never scored as "no leak".
+      scorer.rec(PHASE, paidName, paidExp, r.status, false);
+    } else {
+      const { leak, shape } = judgePaidTraffic({
+        status: r.status,
+        ct: r.headers.get('content-type') || '',
+        cc: r.headers.get('cache-control') || '',
+        retryAfter: r.headers.get('retry-after') || '',
+        body: await r.text(),
+      }, Date.now());
+      scorer.redRec(PHASE, '26.5 /policy/paid-traffic.json no payer address, no figure without 200',
+        'no 0x address; no figure key unless 200', leak.got, leak.ok);
+      scorer.rec(PHASE, paidName, paidExp, shape.got, shape.ok);
+    }
+  } catch (e) {
+    scorer.recCatch(PHASE, paidName, paidExp, e);
   }
 
   console.log(`  Coverage parity: ${liveRoutes.length} nginx locations, ${unprobed.length} unprobed`);
