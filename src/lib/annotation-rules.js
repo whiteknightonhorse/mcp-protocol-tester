@@ -8,7 +8,7 @@ const DELETE = new Set(['delete', 'remove', 'purge', 'revoke', 'cancel', 'deacti
 const SEND = new Set(['send', 'sms', 'email', 'notify', 'publish', 'post', 'command']);
 const WRITE = new Set(['create', 'update', 'set', 'upsert', 'register', 'submit', 'write', 'upload', 'add', 'place']);
 // A name whose LAST token is a read verb treats `email` and `sms` as nouns (email.validation.check).
-const READ_LAST = new Set(['get', 'list', 'search', 'check', 'status', 'estimate', 'validate', 'verify', 'lookup', 'find', 'read', 'query', 'info', 'count']);
+const READ_LAST = new Set(['get', 'list', 'search', 'check', 'status', 'estimate', 'validate', 'verify', 'lookup', 'find', 'read', 'query', 'info', 'count', 'audit']);
 const NOUN_WHEN_READ_LAST = new Set(['email', 'sms']);
 const CLASSES = [['MONEY', MONEY], ['DELETE', DELETE], ['SEND', SEND], ['WRITE', WRITE]];
 const SCHEMA_PROPS = ['amount', 'to', 'recipient', 'tx_hash', 'body', 'message'];

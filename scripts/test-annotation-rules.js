@@ -106,5 +106,22 @@ const ledger = (description) => ({
 check('i second sentence starts with a class verb -> yellow inferred', keys(ledger('Records an entry. Transfer the amount to the recipient.')).join() === 'yellow:inferred', keys(ledger('Records an entry. Transfer the amount to the recipient.')));
 check('j class words inside a sentence -> none', keys(ledger('Lists entries, including each transfer and refund.')).length === 0, keys(ledger('Lists entries, including each transfer and refund.')));
 
+// k. T-1254: the false yellow of 2026-12-27 (description quoted from the live tools/list)
+const kCase = {
+  name: 'sckdnsaudit.developer.email_security_audit',
+  description: "The provider reads the public DNS mail records (SPF, DMARC and MX) of one domain and returns its own findings, including a 0-100 score. The findings are the provider's, not APIbase's. APIbase pays the provider per call over x402; your payment is settled only when the result is delivered. Source: Space Command Kits.",
+  inputSchema: { type: 'object', properties: { domain: { type: 'string' } } },
+  annotations: RO,
+};
+check(`k ${kCase.name} -> no finding`, keys(kCase).length === 0, keys(kCase));
+
+// l. coverage that must not be lost with `audit` in READ_LAST
+const lCases = [
+  ['email.audit.send', { readOnlyHint: false, destructiveHint: false }, 'yellow:send-as-additive'],
+  ['user.audit_email', { readOnlyHint: true }, 'yellow:send-as-additive'],
+  ['sms.audit', { readOnlyHint: true }, ''],
+];
+for (const [name, annotations, want] of lCases) check(`l ${name} -> ${want || 'no finding'}`, keys({ name, annotations }).join() === want, keys({ name, annotations }));
+
 if (bad) { console.error(`FAIL annotation-rules: ${bad} case(s)`); process.exit(1); }
 console.log('PASS annotation-rules');
